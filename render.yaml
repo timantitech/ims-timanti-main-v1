@@ -1,0 +1,51 @@
+# Render Blueprint: New + > Blueprint > pick this GitHub repo
+#
+# KA-TEST TESTING SETUP (real data, safe):
+#   - Uses your REAL Supabase data. Every piece and location can be viewed.
+#   - Only test locations (KA-TEST, KA-TEST-2) can be changed. MH-HQ, KA-HSR, ... are view-only.
+#   - Shopify orders/webhooks are NOT processed here (your live Fly.io app keeps doing that).
+#   - Completing a draft order (which would create a real Shopify order) is switched off.
+#   - Stock sync to Shopify can only ever touch KA-TEST (SYNC_LOCATIONS), and is off until you set
+#     SHOPIFY_SYNC_ENABLED=true in Render > Environment.
+#
+# Secrets (SUPABASE_*, SHOPIFY_*) are entered in Render > Environment, never in this file.
+#
+# GOING FULLY LIVE LATER: add IMS_TEST_ONLY=false in Render > Environment, widen SYNC_LOCATIONS, move the Shopify webhooks to
+# Render, use the Starter plan, then stop the Fly.io app. See docs/DEPLOY_RENDER.md.
+services:
+  - type: web
+    name: timanti-middleware
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free               # fine for testing; switch to Starter before going live (free instances sleep)
+    region: singapore        # closest Render region to Mumbai
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # IMS_TEST_ONLY is not set here on purpose: the app keeps changes limited to KA-TEST unless you add
+      # IMS_TEST_ONLY=false in Render > Environment (a value here would overwrite your choice on every push).
+      - key: SYNC_LOCATIONS
+        value: KA-TEST
+      - key: SHOPIFY_API_VERSION
+        value: "2025-10"
+      - key: IMS_STAFF_API_KEY
+        generateValue: true
+      - key: IMS_ADMIN_API_KEY
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SHOPIFY_STORE_DOMAIN
+        sync: false
+      - key: SHOPIFY_CLIENT_ID          # Dev Dashboard app (see docs/SHOPIFY_APP.md)
+        sync: false
+      - key: SHOPIFY_CLIENT_SECRET
+        sync: false
+      - key: SHOPIFY_ACCESS_TOKEN       # only if you use a fixed token instead of Client ID + Secret
+        sync: false
+      - key: SHOPIFY_WEBHOOK_SECRET
+        sync: false

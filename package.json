@@ -1,0 +1,22 @@
+{
+  "name": "timanti-fulfillment-middleware",
+  "version": "3.0.0",
+  "description": "Timanti IMS middleware: piece-level inventory, Shopify sync, draft-order sales, MTO, returns/exchanges, challans, buy plans, repairs, stock counts, reports (Phases 1-4) + legacy SIAS fulfilment routes",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node scripts/start.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check index.js && node scripts/check-syntax.js",
+    "register-webhooks": "node scripts/register-webhooks.js",
+    "demo": "node scripts/demo-server.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.39.0",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "qrcode": "^1.5.4"
+  }
+}

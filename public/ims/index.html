@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Timanti IMS</title>
+<link rel="icon" type="image/png" href="brand/favicon.png">
+<link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
+<meta name="theme-color" content="#14161c">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<section id="login" class="login hidden">
+  <form id="loginForm" class="login-card">
+    <img class="login-logo" src="brand/logo-dark.png" alt="Timanti Fine Jewellery" width="170" height="87">
+    <p class="tagline">Inventory system</p>
+    <h1>Sign in</h1>
+    <p class="sub">Sign in to manage inventory</p>
+    <label class="fld"><span>Your name</span><input id="lgName" required autocomplete="name" placeholder="e.g. Asha"></label>
+    <label class="fld"><span>Access key</span><input id="lgKey" type="password" required autocomplete="current-password" placeholder="Staff or admin key"></label>
+    <button class="btn primary block" id="lgBtn">Sign in</button>
+    <p id="lgErr" class="form-err"></p>
+  </form>
+</section>
+<div id="app" class="hidden">
+  <aside id="side"></aside>
+  <div class="scrim" id="scrim"></div>
+  <div class="main">
+    <header class="top">
+      <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu"></button>
+      <div class="titles"><h1 id="pgTitle"></h1><p id="pgSub"></p></div>
+      <form class="gsearch" id="gform"><span id="gsIc"></span><input id="gs" placeholder="Find product by jewel code / SKU" autocomplete="off"></form>
+      <div class="user" id="user"></div>
+    </header>
+    <main id="view"></main>
+  </div>
+</div>
+<div id="layer"></div>
+<div id="toasts"></div>
+<script src="app.js"></script>
+<script src="phase4.js"></script>
+</body>
+</html>
