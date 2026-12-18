@@ -19,9 +19,21 @@ async function getTransfer(id) {
   if (!data) throw new HttpError(404, 'Transfer not found')
   return data
 }
+// Style number = the piece's design code, or the first part of its variant SKU (RG00002 in RG00002|W|18|...)
+const styleNo = p => (p && (p.design_code || String(p.variant_sku || '').split('|')[0])) || null
+const ITEM_PIECE_COLS = 'jewelcode, design_code, variant_sku, title, category, gross_wt_grams, net_wt_grams, diamond_wt_carats'
+
 async function items(id) {
   const { data } = await db.from('inventory_transfer_items').select('*').eq('transfer_id', id).order('jewelcode')
-  return data || []
+  const list = data || []
+  // add the piece details (style number, SKU, title, weights) so the transfer screen shows more than the jewel code
+  const codes = list.map(i => i.jewelcode), by = new Map()
+  for (let i = 0; i < codes.length; i += 200) {
+    const { data: ps } = await db.from('inventory_pieces').select(ITEM_PIECE_COLS).in('jewelcode', codes.slice(i, i + 200))
+    for (const p of ps || []) by.set(p.jewelcode, p)
+  }
+  return list.map(i => { const p = by.get(i.jewelcode); return { ...i, style_no: styleNo(p), variant_sku: p?.variant_sku || null, title: p?.title || null,
+    category: p?.category || null, gross_wt_grams: p?.gross_wt_grams ?? null, net_wt_grams: p?.net_wt_grams ?? null, diamond_wt_carats: p?.diamond_wt_carats ?? null } })
 }
 
 router.get('/', asyncHandler(async (req, res) => {
@@ -48,7 +60,8 @@ router.get('/:id/challan', asyncHandler(async (req, res) => {
     pieces.push(...(data || []))
   }
   const by = new Map(pieces.map(p => [p.jewelcode, p]))
-  const rows = list.map((it, n) => ({ line: n + 1, ...(by.get(it.jewelcode) || { jewelcode: it.jewelcode }), item_status: it.status, condition: it.condition || null, condition_note: it.condition_note || null }))
+  const rows = list.map((it, n) => { const p = by.get(it.jewelcode) || { jewelcode: it.jewelcode }
+    return { line: n + 1, ...p, style_no: styleNo(p), item_status: it.status, condition: it.condition || null, condition_note: it.condition_note || null } })
   const sum = k => Math.round(rows.reduce((a, r) => a + (Number(r[k]) || 0), 0) * 1000) / 1000
   const { data: locs } = await db.from('inventory_locations').select('location_id, location_name, city').in('location_id', [t.from_location, t.to_location])
   res.json({ success: true, challan: { challan_no: t.challan_no || null, draft: !t.challan_no, date: t.challan_generated_at || t.dispatched_at || now(),
