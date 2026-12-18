@@ -97,11 +97,15 @@ test('release hold: back to available and hold details cleared', async () => {
   assert.equal((await call('POST', '/api/ims/pieces/C-001/release')).status, 409)   // only hold / repair can be released
 })
 
-test('repair: piece arrives as repair, then "back from repair" makes it available', async () => {
-  await moveVia({ reason: 'repair', notes: 'loose stone' }, 'R-001')
+test('repair: piece arrives as repair with a repair job; closing the job makes it available', async () => {
+  await moveVia({ reason: 'repair', repair_type: 'stone_loose', repair_details: 'loose stone', repair_vendor: 'Karigar A' }, 'R-001')
   assert.equal(P('R-001').status, 'repair')
-  assert.deepEqual((await call('GET', '/api/ims/scan/R-001')).body.actions, ['release', 'repair', 'count'])
-  assert.equal((await call('POST', '/api/ims/pieces/R-001/release')).status, 200)
+  const job = fake.tables.repair_jobs.find(j => j.jewelcode === 'R-001')
+  assert.ok(job, 'a repair job is opened on arrival'); assert.match(job.reason, /Stone loose/); assert.equal(job.vendor, 'Karigar A')
+  assert.deepEqual((await call('GET', '/api/ims/scan/R-001')).body.actions, ['repair_job', 'count'])
+  assert.equal((await call('POST', '/api/ims/pieces/R-001/release')).status, 409)     // goes back through the repair job
+  assert.equal((await call('POST', `/api/ims/repairs/${job.id}/progress`, { status: 'returned', qc_passed: true })).status, 200)
+  assert.equal((await call('POST', `/api/ims/repairs/${job.id}/close`)).status, 200)
   assert.equal(P('R-001').status, 'available')
-  assert.ok(fake.tables.inventory_events.some(e => e.jewelcode === 'R-001' && e.action === 'repair_returned'))
+  assert.ok(fake.tables.inventory_events.some(e => e.jewelcode === 'R-001' && e.action === 'repair_closed'))
 })
