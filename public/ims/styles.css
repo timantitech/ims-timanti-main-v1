@@ -104,3 +104,10 @@ pre{background:#0f1218;color:#d7dbe6;padding:14px;border-radius:9px;overflow:aut
 table.allcols th,table.allcols td{white-space:nowrap}
 table.allcols td:first-child{position:sticky;left:0;background:var(--card);z-index:1;box-shadow:1px 0 0 var(--line)}
 table.allcols th:first-child{left:0;z-index:3;box-shadow:1px 0 0 var(--line)}
+
+/* New transfer: piece picker */
+.tp-list{max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.tp-list tr.on td{background:#fff6ee}
+.tp-in{width:90px;padding:4px 6px;font-size:13px}
+.modal.wide .tp{margin-top:6px}
+.modal.wide:has(.tp){width:min(1060px,100%)}
