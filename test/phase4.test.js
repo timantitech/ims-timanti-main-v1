@@ -146,6 +146,9 @@ test('challan: generated on dispatch with totals; damaged piece arrives as repai
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/dispatch`)).status, 200)
   const ch = (await call('GET', `/api/ims/transfers/${t.id}/challan`)).body.challan
   assert.match(ch.challan_no, /^CH-\d{8}-/); assert.equal(ch.draft, false); assert.equal(ch.from.location_name, 'HQ')
+  assert.ok(ch.rows.every(x => x.style_no), 'every challan line shows the style number')
+  const det = await call('GET', `/api/ims/transfers/${t.id}`)
+  assert.ok(det.body.items.every(i => i.style_no && i.variant_sku), 'transfer items carry style number and SKU')
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-A' })).status, 200)
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-B', condition: 'damaged' })).status, 400)
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-B', condition: 'damaged', condition_note: 'bent shank' })).status, 200)
