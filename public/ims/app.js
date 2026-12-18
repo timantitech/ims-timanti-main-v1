@@ -2,7 +2,11 @@
 /* Timanti IMS - staff web app (vanilla JS, no build step) */
 const $ = (s, r = document) => r.querySelector(s)
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
-const S = { key: sessionStorage.getItem('ims_key') || '', name: sessionStorage.getItem('ims_name') || '', role: '', locations: [] }
+// Storage can be blocked when the IMS runs inside the Shopify admin frame, so every read and write is guarded
+const ss = { get: k => { try { return sessionStorage.getItem(k) || '' } catch (_) { return '' } }, set: (k, v) => { try { sessionStorage.setItem(k, v) } catch (_) {} }, clear: () => { try { sessionStorage.clear() } catch (_) {} } }
+const S = { key: ss.get('ims_key'), name: ss.get('ims_name'), role: '', locations: [],
+  // Opened from Shopify admin: App Bridge is loaded and signs each request with a Shopify session token (no access key)
+  embedded: !!(window.shopify && document.querySelector('meta[name="shopify-api-key"]')) }
 const isAdmin = () => S.role === 'admin'
 
 /* ---------- icons ---------- */
@@ -34,9 +38,12 @@ const ic = n => `<svg class="ic" viewBox="0 0 24 24">${P[n] || ''}</svg>`
 
 /* ---------- helpers ---------- */
 async function api(method, path, body) {
-  const r = await fetch('/api/ims' + path, { method, headers: { 'content-type': 'application/json', 'x-ims-key': S.key, 'x-staff-name': S.name }, body: body ? JSON.stringify(body) : undefined })
+  const headers = { 'content-type': 'application/json' }
+  if (S.embedded) headers.authorization = 'Bearer ' + await window.shopify.idToken()   // a fresh token each time (they last 1 minute)
+  else { headers['x-ims-key'] = S.key; headers['x-staff-name'] = S.name }
+  const r = await fetch('/api/ims' + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
   const j = await r.json().catch(() => ({ success: false, error: `Server returned HTTP ${r.status}` }))
-  if (r.status === 401 && S.key) { signOut(); throw new Error('Session expired') }
+  if (r.status === 401 && S.key && !S.embedded) { signOut(); throw new Error('Session expired') }
   if (!r.ok || j.success === false) { const e = new Error(j.error || `HTTP ${r.status}`); e.details = j.details; e.status = r.status; throw e }
   return j
 }
@@ -324,7 +331,7 @@ function code39svg(text, h = 46) {
 }
 function printJewelLabels(rows) {
   const list = rows.filter(r => r.jewel_code); if (!list.length) return toast('None of the shown products has a jewel code', 'bad')
-  const win = window.open('', '_blank'); if (!win) return toast('Allow pop-ups to print labels', 'bad')
+  const win = printWindow(); if (!win) return toast('Allow pop-ups to print labels', 'bad')
   win.document.write(`<title>Jewel code labels</title><style>body{font:11px system-ui;margin:8px}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}.l{border:1px dashed #999;padding:6px 8px;break-inside:avoid;text-align:center}.l b{font:700 15px ui-monospace,monospace;letter-spacing:1px}.t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><div class="g">${list.map(r => `<div class="l">${code39svg(r.jewel_code)}<b>${esc(r.jewel_code)}</b><div class="t">${esc(r.sku || '')}</div><div class="t">${esc(r.product?.title || r.title || '')}</div></div>`).join('')}</div>`)
   win.document.close(); setTimeout(() => win.print(), 300)
 }
@@ -332,7 +339,7 @@ function printJewelLabels(rows) {
 /* ---------- labels ---------- */
 async function printLabels(codes) {
   const r = await run(() => api('GET', '/scan/labels/data?codes=' + encodeURIComponent(codes.join(',')))); if (!r) return
-  const win = window.open('', '_blank'); if (!win) return toast('Allow pop-ups to print labels', 'bad')
+  const win = printWindow(); if (!win) return toast('Allow pop-ups to print labels', 'bad')
   win.document.write(`<title>Labels</title><style>body{font:12px system-ui;margin:8px}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px}.l{border:1px dashed #999;padding:6px;display:flex;gap:8px;align-items:center;break-inside:avoid}.l svg{width:72px;height:72px;flex:none}b{font-size:14px}</style><div class="g">${r.labels.map(l => `<div class="l">${l.svg}<div><b>${esc(l.jewelcode)}</b><br>${esc(l.variant_sku || '')}<br>${l.gross_wt_grams != null ? 'G ' + Number(l.gross_wt_grams).toFixed(3) + 'g' : ''} ${l.diamond_wt_carats ? 'D ' + Number(l.diamond_wt_carats).toFixed(2) + 'ct' : ''}<br>${esc(l.certificate_no || '')}</div></div>`).join('')}</div>`)
   win.document.close(); setTimeout(() => win.print(), 300)
   api('POST', '/scan/labels/printed', { codes }).catch(() => {})
@@ -508,11 +515,23 @@ async function route() {
   window.scrollTo(0, 0)
 }
 const setView = h => { $('#view').innerHTML = h }
-function signOut() { sessionStorage.clear(); S.key = ''; location.hash = ''; location.reload() }
+function signOut() { ss.clear(); S.key = ''; location.hash = ''; location.reload() }
+// A window to print into. Inside the Shopify admin frame a pop-up can be blocked: then print from a hidden frame instead.
+function printWindow() {
+  let w = null; try { w = window.open('', '_blank') } catch (_) {}
+  if (w) return w
+  const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px'; document.body.appendChild(f)
+  setTimeout(() => f.remove(), 60000)
+  return f.contentWindow
+}
 
 async function boot() {
-  if (!S.key) { $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); return }
-  try { const me = await api('GET', '/me'); S.role = me.role; S.demo = !!me.demo; S.testOnly = !!me.test_only } catch { $('#login').classList.remove('hidden'); return }
+  if (!S.key && !S.embedded) { $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); return }
+  try { const me = await api('GET', '/me'); S.role = me.role; S.demo = !!me.demo; S.testOnly = !!me.test_only; if (S.embedded) S.name = me.actor || 'Shopify user' }
+  catch (e) {
+    if (S.embedded) { S.embedded = false; $('#lgErr').textContent = `Could not sign in through Shopify (${e.message}). Use your IMS access key instead.` }
+    $('#login').classList.remove('hidden'); return
+  }
   if (S.testOnly && !S.demo && !$('#demoTag')) { const d = document.createElement('div'); d.id = 'demoTag'; d.className = 'demo-tag test'; d.title = 'Showing your real data from every location. Changes (receive, transfer, sell) are only allowed at KA-TEST / KA-TEST-2 until IMS_TEST_ONLY=false is set in Render.'; d.textContent = 'Live data · changes limited to KA-TEST'; document.body.appendChild(d) }
   if (S.demo && !$('#demoTag')) { const d = document.createElement('div'); d.id = 'demoTag'; d.className = 'demo-tag'; d.title = 'Sample data in memory. It resets whenever the server restarts or redeploys.'; d.textContent = 'Demo mode · sample data'; document.body.appendChild(d) }
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden')
@@ -520,7 +539,7 @@ async function boot() {
   try { S.locations = (await api('GET', '/locations')).locations || [] } catch (e) { S.locations = []; bootErr = e.message }
   $('#side').innerHTML = `<div class="brand"><img src="brand/logo-light.png" alt="Timanti Fine Jewellery" width="132" height="67"><small>Inventory system</small></div>` +
     NAV.map(([g, items]) => `<div class="ngrp">${g}</div>` + items.filter(i => i[0] !== 'setup' || isAdmin()).map(([k, l, i]) => `<button class="nav" data-p="${k}">${ic(i)}<span>${l}</span><span class="pill-n hidden" id="nb-${k}"></span></button>`).join('')).join('') +
-    `<div class="side-foot">${esc(S.name)} · ${S.role}<br><button class="btn ghost sm" id="so" style="padding:6px 0;color:#c9cdd8">${ic('out')} Sign out</button></div>`
+    `<div class="side-foot">${esc(S.name)} · ${S.role}${S.embedded ? '<br><span style="color:#8a90a0">Signed in through Shopify</span>' : `<br><button class="btn ghost sm" id="so" style="padding:6px 0;color:#c9cdd8">${ic('out')} Sign out</button>`}</div>`
   $('#side').onclick = e => { const n = e.target.closest('.nav'); if (n) nav(n.dataset.p); if (e.target.closest('#so')) signOut() }
   $('#menuBtn').innerHTML = ic('menu'); $('#gsIc').innerHTML = ic('search')
   $('#menuBtn').onclick = () => { $('#side').classList.toggle('open'); $('#scrim').classList.toggle('open') }; $('#scrim').onclick = () => { $('#side').classList.remove('open'); $('#scrim').classList.remove('open') }
@@ -532,7 +551,7 @@ async function boot() {
 }
 $('#loginForm').onsubmit = async e => {
   e.preventDefault(); $('#lgErr').textContent = ''; S.key = $('#lgKey').value.trim(); S.name = $('#lgName').value.trim(); $('#lgBtn').disabled = true
-  try { await api('GET', '/me'); sessionStorage.setItem('ims_key', S.key); sessionStorage.setItem('ims_name', S.name); boot() }
+  try { await api('GET', '/me'); ss.set('ims_key', S.key); ss.set('ims_name', S.name); boot() }
   catch (err) { S.key = ''; $('#lgErr').textContent = err.message === 'Invalid or missing API key' ? 'That access key is not valid.' : err.message } finally { $('#lgBtn').disabled = false }
 }
 
@@ -958,16 +977,17 @@ async function transferDetail(id) {
   const r = await api('GET', '/transfers/' + id), t = r.transfer, draft = t.status === 'draft', moving = ['in_transit', 'partially_received'].includes(t.status)
   const sc = scanInput(draft ? `Scan pieces to pack (at ${t.from_location})` : `Scan pieces to receive (at ${t.to_location})`, code => run(async () => {
     const dmg = !draft && $('#dmg')?.checked, note = $('#dmgNote')?.value.trim()
-    await api('POST', `/transfers/${id}/${draft ? 'items' : 'receive'}`, { jewelcode: code, ...(dmg ? { condition: 'damaged', condition_note: note } : {}) })
-    toast(draft ? 'Piece added' : dmg ? 'Received as DAMAGED (repair)' : 'Piece received', dmg ? 'bad' : 'ok'); route() }))
+    const x = await api('POST', `/transfers/${id}/${draft ? 'items' : 'receive'}`, { jewelcode: code, ...(dmg ? { condition: 'damaged', condition_note: note } : {}) })
+    const p = x.piece || {}, style = p.design_code || String(p.variant_sku || '').split('|')[0]
+    toast(`${draft ? 'Added' : dmg ? 'Received as DAMAGED (repair):' : 'Received'} ${p.jewelcode || code}${style ? ' · style ' + style : ''}`, dmg ? 'bad' : 'ok'); route() }))
   const recd = r.items.filter(i => i.status === 'received').length
   setView(`<p style="margin-bottom:12px"><a href="#transfers" style="color:var(--ink2);text-decoration:none">&larr; All transfers</a></p>
   <div class="card pad"><div class="row" style="align-items:center"><div><h2 style="font-size:18px" class="mono">${esc(t.transfer_no)}</h2><div class="mut">${esc(t.from_location)} &rarr; ${esc(t.to_location)} · created by ${esc(t.created_by || '-')}</div><div style="margin-top:6px">${reasonTag(t)}${t.customer_name ? ` <b>for ${esc(t.customer_name)}</b>${t.order_ref ? ` <span class="mut">· order ${esc(t.order_ref)}</span>` : ''}` : ''}</div></div><span class="sp"></span>${badge(t.status)}
   <button class="btn" id="chal">${ic('print')} ${t.challan_no ? 'Challan ' + esc(t.challan_no) : 'Preview challan'}</button>
   ${draft ? `<button class="btn danger" id="canc">Cancel transfer</button><button class="btn primary" id="disp">Confirm dispatch</button>` : ''}${moving ? `<button class="btn" id="closeT">Confirm partial receipt</button>` : ''}</div>${t.close_note ? `<div class="alert warn" style="margin:12px 0 0">Closed by ${esc(t.closed_by || '-')}: ${esc(t.close_note)}</div>` : ''}</div>
   ${draft || moving ? `<div class="card pad" style="margin-top:16px">${sc.html}${moving ? `<div class="row" style="margin-top:10px;align-items:center"><label class="row" style="gap:6px;align-items:center;flex:none"><input type="checkbox" id="dmg"> Next scan is <b>damaged</b></label><input id="dmgNote" placeholder="What is damaged? (needed when damaged is ticked)" style="flex:1"></div><p class="hint" style="margin-top:8px">${recd} of ${r.items.length} received · ${esc(REASON_HINT[t.reason || 'stock_move'])} Damaged pieces arrive as repair.</p>` : ''}</div>` : ''}
-  <div class="card" style="margin-top:16px"><div class="card-h"><h2>Pieces (${r.items.length})</h2></div><div class="tw"><table><thead><tr><th>Jewel code</th><th>Status</th><th>Scanned out</th><th>Scanned in</th><th></th></tr></thead><tbody>
-  ${r.items.map(i => `<tr><td class="mono"><b>${esc(i.jewelcode)}</b></td><td>${badge(i.status)}${i.condition === 'damaged' ? ` ${badge('damaged')}<div class="mut sm">${esc(i.condition_note || '')}</div>` : ''}</td><td class="mut">${fdate(i.scanned_out_at)}</td><td class="mut">${fdate(i.scanned_in_at)}</td><td style="text-align:right">${draft ? `<button class="btn sm danger" data-rm="${esc(i.jewelcode)}">Remove</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5">${empty('No pieces yet', 'Scan pieces above to add them.')}</td></tr>`}</tbody></table></div></div>`)
+  <div class="card" style="margin-top:16px"><div class="card-h"><h2>Pieces (${r.items.length})</h2></div><div class="tw"><table><thead><tr><th>Jewel code</th><th>Style no</th><th>Variant SKU</th><th class="num">Gross wt</th><th class="num">Diamond</th><th>Status</th><th>Scanned out</th><th>Scanned in</th><th></th></tr></thead><tbody>
+  ${r.items.map(i => `<tr><td class="mono"><b>${esc(i.jewelcode)}</b>${i.title ? `<div class="mut sm">${esc(i.title)}</div>` : ''}</td><td class="mono"><b>${esc(i.style_no || '-')}</b></td><td class="mono sm">${esc(i.variant_sku || '-')}</td><td class="num">${i.gross_wt_grams ?? '-'}</td><td class="num">${i.diamond_wt_carats ?? '-'}</td><td>${badge(i.status)}${i.condition === 'damaged' ? ` ${badge('damaged')}<div class="mut sm">${esc(i.condition_note || '')}</div>` : ''}</td><td class="mut">${fdate(i.scanned_out_at)}</td><td class="mut">${fdate(i.scanned_in_at)}</td><td style="text-align:right">${draft ? `<button class="btn sm danger" data-rm="${esc(i.jewelcode)}">Remove</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5">${empty('No pieces yet', 'Scan pieces above to add them.')}</td></tr>`}</tbody></table></div></div>`)
   if (draft || moving) sc.wire()
   $('#chal').onclick = () => printChallan(id)
   if (moving) $('#closeT').onclick = () => { const left = r.items.filter(i => i.status === 'in_transit').length
