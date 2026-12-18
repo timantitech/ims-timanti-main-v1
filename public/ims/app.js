@@ -348,7 +348,9 @@ async function printLabels(codes) {
 /* ---------- transfer form (used on Transfers page and in the scan panel) ---------- */
 const REASONS = [['stock_move', 'Stock move'], ['customer_collection', 'Customer collection'], ['repair', 'Repair']]
 const REASON_LABEL = Object.fromEntries(REASONS)
-const REASON_HINT = { stock_move: 'Pieces become available for sale when scanned in.', customer_collection: 'Pieces go ON HOLD for this customer when scanned in, so nobody else can buy them.', repair: 'Pieces are marked "repair" when scanned in, and are not for sale until marked back from repair.' }
+const REASON_HINT = { stock_move: 'Pieces become available for sale when scanned in.', customer_collection: 'Pieces go ON HOLD for this customer when scanned in, so nobody else can buy them.', repair: 'Pieces are marked "repair" when scanned in, and a repair job is opened for each one with these details.' }
+const REPAIR_TYPES = [['resize', 'Resize / sizing'], ['stone_loose', 'Stone loose'], ['stone_replace', 'Stone missing / replace'], ['polish', 'Polish / rhodium'], ['solder', 'Broken / solder'], ['clasp', 'Clasp / lock / screw'], ['engraving', 'Engraving'], ['recheck', 'Quality re-check'], ['other', 'Other']]
+const REPAIR_LABEL = Object.fromEntries(REPAIR_TYPES)
 const reasonTag = t => `<span class="b ${esc(t.reason || 'stock_move')}">${esc(REASON_LABEL[t.reason] || 'Stock move')}</span>`
 function transferFields(fromLoc) {
   const ok = l => l.is_active !== false && (!S.testOnly || l.is_test)
@@ -359,16 +361,62 @@ function transferFields(fromLoc) {
     fld('Reason', 'reason', { options: REASONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('') }) +
     `<p class="hint" id="rsHint" style="margin:-4px 0 12px">${REASON_HINT.stock_move}</p>` +
     `<div id="custF" class="hidden">${fld('Customer name', 'customer_name', { ph: 'Who is collecting the piece' })}${fld('Order / invoice no. (optional)', 'order_ref', { ph: 'e.g. #1301' })}</div>` +
+    `<div id="repF" class="hidden"><div class="row">${fld('Kind of repair', 'repair_type', { options: '<option value="">Choose...</option>' + REPAIR_TYPES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('') })}${fld('Karigar / vendor', 'repair_vendor', { ph: 'Who will repair it' })}</div>` +
+    `${fld('What needs fixing', 'repair_details', { ph: 'e.g. resize from 13 to 15, re-set the centre stone' })}<div class="row">${fld('Expected back', 'repair_expected_date', { type: 'date' })}${fld('Estimated cost (₹)', 'repair_estimated_cost', { type: 'number' })}</div></div>` +
     fld('Notes (optional)', 'notes')
 }
 function wireTransferFields() {
   const rs = $('#layer [name=reason]'); if (!rs) return
-  const upd = () => { $('#custF').classList.toggle('hidden', rs.value !== 'customer_collection'); $('#rsHint').textContent = REASON_HINT[rs.value] }
+  const upd = () => { $('#custF').classList.toggle('hidden', rs.value !== 'customer_collection'); $('#repF').classList.toggle('hidden', rs.value !== 'repair'); $('#rsHint').textContent = REASON_HINT[rs.value]; if (window.__tpRedraw) window.__tpRedraw() }
   rs.onchange = upd; upd()
 }
-async function createTransfer(v) {
+async function createTransfer(v, pieces) {
   if (v.reason === 'customer_collection' && !v.customer_name) throw new Error('Enter the customer name')
-  return (await api('POST', '/transfers', { from_location: v.from, to_location: v.to, reason: v.reason, customer_name: v.reason === 'customer_collection' ? v.customer_name : undefined, order_ref: v.reason === 'customer_collection' ? v.order_ref : undefined, notes: v.notes })).transfer
+  if (v.reason === 'repair' && !v.repair_type) throw new Error('Choose the kind of repair')
+  const rep = v.reason === 'repair' ? { repair_type: v.repair_type, repair_details: v.repair_details, repair_vendor: v.repair_vendor, repair_expected_date: v.repair_expected_date || null, repair_estimated_cost: v.repair_estimated_cost || null } : {}
+  const r = await api('POST', '/transfers', { from_location: v.from, to_location: v.to, reason: v.reason, customer_name: v.reason === 'customer_collection' ? v.customer_name : undefined, order_ref: v.reason === 'customer_collection' ? v.order_ref : undefined, notes: v.notes, ...rep, pieces })
+  return pieces ? r : r.transfer
+}
+
+// "Choose pieces" in New transfer: available pieces at the From location, with style no, SKU and weights.
+// For a repair, the weights when sent can be corrected and a note added per piece.
+function piecePicker() {
+  return `<div class="tp"><div class="row" style="align-items:center;margin:6px 0 8px"><b style="flex:1">Pieces to send <span class="mut" id="tpFrom"></span></b><span class="b" id="tpCount">0 chosen</span></div>
+    <input id="tpQ" placeholder="Search jewel code, style no (RG00021), SKU or title" style="width:100%;margin-bottom:8px">
+    <div class="tw tp-list"><table><thead id="tpHead"></thead><tbody id="tpBody"><tr><td>${skel()}</td></tr></tbody></table></div>
+    <p class="hint" style="margin:6px 0 0">Only pieces that are <b>available</b> at the From location are listed. You can also scan more pieces after creating the transfer.</p></div>`
+}
+function wirePiecePicker() {
+  const sel = new Map(), from = () => $('#layer [name=from]')?.value, isRep = () => $('#layer [name=reason]')?.value === 'repair'
+  let rows = [], t
+  const sty = p => p.design_code || String(p.variant_sku || '').split('|')[0]
+  const draw = () => {
+    if (!$('#tpBody')) return
+    $('#tpFrom').textContent = `(available at ${from() || '-'})`
+    $('#tpCount').textContent = `${sel.size} chosen`
+    $('#tpHead').innerHTML = `<tr><th></th><th>Jewel code</th><th>Style no</th><th>Variant SKU</th><th class="num">Gross g</th><th class="num">Net g</th><th class="num">Dia ct</th>${isRep() ? '<th>What to fix on this piece</th>' : ''}</tr>`
+    const list = [...[...sel.values()].filter(s => !rows.some(r => r.jewelcode === s.jewelcode)), ...rows]   // chosen pieces stay visible while you search
+    $('#tpBody').innerHTML = list.map(p => { const on = sel.has(p.jewelcode), s = sel.get(p.jewelcode) || {}
+      const wt = (k, v) => isRep() && on ? `<input class="tp-in" data-c="${esc(p.jewelcode)}" data-k="${k}" type="number" step="0.001" value="${esc(s[k] ?? v ?? '')}">` : (v ?? '-')
+      return `<tr class="${on ? 'on' : ''}"><td><input type="checkbox" data-pick="${esc(p.jewelcode)}" ${on ? 'checked' : ''}></td><td class="mono"><b>${esc(p.jewelcode)}</b><div class="mut sm">${esc(p.title || '')}</div></td>
+        <td class="mono"><b>${esc(sty(p) || '-')}</b></td><td class="mono sm">${esc(p.variant_sku || '-')}</td><td class="num">${wt('gross_wt_out', p.gross_wt_grams)}</td><td class="num">${wt('net_wt_out', p.net_wt_grams)}</td><td class="num">${wt('diamond_wt_out', p.diamond_wt_carats)}</td>
+        ${isRep() ? `<td>${on ? `<input class="tp-in" data-c="${esc(p.jewelcode)}" data-k="note" placeholder="optional" value="${esc(s.note || '')}" style="width:180px">` : ''}</td>` : ''}</tr>` }).join('')
+      || `<tr><td colspan="8">${empty('No available pieces here', 'Nothing is available at this location in IMS, or nothing matches the search.')}</td></tr>`
+  }
+  const load = () => run(async () => {
+    const qs = new URLSearchParams({ status: 'available', location: from() || '', limit: 50, q: $('#tpQ').value.trim() }); [...qs].forEach(([k, v]) => !v && qs.delete(k))
+    rows = (await api('GET', '/pieces?' + qs)).pieces; draw()
+  })
+  $('#tpQ').oninput = () => { clearTimeout(t); t = setTimeout(load, 300) }
+  $('#layer [name=from]').addEventListener('change', () => { sel.clear(); load() })
+  $('#tpBody').onchange = e => {
+    const cb = e.target.closest('[data-pick]')
+    if (cb) { const p = rows.find(r => r.jewelcode === cb.dataset.pick) || sel.get(cb.dataset.pick); cb.checked ? sel.set(p.jewelcode, { ...p }) : sel.delete(p.jewelcode); return draw() }
+    const inp = e.target.closest('.tp-in'); if (inp && sel.has(inp.dataset.c)) sel.get(inp.dataset.c)[inp.dataset.k] = inp.value
+  }
+  window.__tpRedraw = draw
+  load()
+  return () => [...sel.values()].map(s => ({ jewelcode: s.jewelcode, gross_wt_out: s.gross_wt_out ?? s.gross_wt_grams, net_wt_out: s.net_wt_out ?? s.net_wt_grams, diamond_wt_out: s.diamond_wt_out ?? s.diamond_wt_carats, note: s.note }))
 }
 
 /* ---------- piece drawer (shared by every page) ---------- */
@@ -971,8 +1019,15 @@ PAGES.transfers = { title: 'Transfers', sub: 'Move pieces between locations with
   ${r.transfers.map(t => { const st = t.style_nos || [], shown = st.slice(0, 4).join(', ') + (st.length > 4 ? ` +${st.length - 4} more` : '')
     return `<tr class="click" data-t="${t.id}"><td class="mono"><b>${esc(t.transfer_no)}</b></td><td>${esc(t.from_location)} &rarr; ${esc(t.to_location)}</td><td class="num">${t.piece_count ?? '-'}</td><td class="mono sm" title="${esc(st.join(', '))}">${st.length ? esc(shown) : '<span class="mut">no pieces yet</span>'}</td><td>${reasonTag(t)}${t.customer_name ? `<div class="mut sm">for ${esc(t.customer_name)}${t.order_ref ? ' · ' + esc(t.order_ref) : ''}</div>` : ''}</td><td>${badge(t.status)}</td><td class="mut">${fdate(t.created_at)}</td></tr>` }).join('') || `<tr><td colspan="7">${empty('No transfers yet', 'Create one to move pieces between locations.')}</td></tr>`}</tbody></table></div></div>`)
   $('#tb, tbody').onclick = e => { const tr = e.target.closest('tr[data-t]'); if (tr) nav('transfers/' + tr.dataset.t) }
-  $('#nt').onclick = () => { modal({ title: 'New transfer', ok: 'Create transfer', body: transferFields(),
-    onOk: v => createTransfer(v).then(t => { toast('Transfer created', 'ok'); closeLayer(); nav('transfers/' + t.id); return false }) }); wireTransferFields() }
+  $('#nt').onclick = () => {
+    let chosen = () => []
+    modal({ title: 'New transfer', ok: 'Create transfer', wide: true, body: transferFields() + piecePicker(),
+      onOk: async v => {
+        const r = await createTransfer(v, chosen())
+        toast(r.added.length ? `Transfer created with ${r.added.length} piece(s)` : 'Transfer created - scan pieces to add them', 'ok')
+        if (r.errors.length) setTimeout(() => toast(`${r.errors.length} piece(s) not added: ${r.errors.map(e => `${e.jewelcode}: ${e.error}`).join(' · ')}`, 'bad'), 600)
+        closeLayer(); nav('transfers/' + r.transfer.id); return false } })
+    chosen = wirePiecePicker(); wireTransferFields() }
 } }
 async function transferDetail(id) {
   const r = await api('GET', '/transfers/' + id), t = r.transfer, draft = t.status === 'draft', moving = ['in_transit', 'partially_received'].includes(t.status)
@@ -985,10 +1040,11 @@ async function transferDetail(id) {
   setView(`<p style="margin-bottom:12px"><a href="#transfers" style="color:var(--ink2);text-decoration:none">&larr; All transfers</a></p>
   <div class="card pad"><div class="row" style="align-items:center"><div><h2 style="font-size:18px" class="mono">${esc(t.transfer_no)}</h2><div class="mut">${esc(t.from_location)} &rarr; ${esc(t.to_location)} · created by ${esc(t.created_by || '-')}</div><div style="margin-top:6px">${reasonTag(t)}${t.customer_name ? ` <b>for ${esc(t.customer_name)}</b>${t.order_ref ? ` <span class="mut">· order ${esc(t.order_ref)}</span>` : ''}` : ''}</div></div><span class="sp"></span>${badge(t.status)}
   <button class="btn" id="chal">${ic('print')} ${t.challan_no ? 'Challan ' + esc(t.challan_no) : 'Preview challan'}</button>
-  ${draft ? `<button class="btn danger" id="canc">Cancel transfer</button><button class="btn primary" id="disp">Confirm dispatch</button>` : ''}${moving ? `<button class="btn" id="closeT">Confirm partial receipt</button>` : ''}</div>${t.close_note ? `<div class="alert warn" style="margin:12px 0 0">Closed by ${esc(t.closed_by || '-')}: ${esc(t.close_note)}</div>` : ''}</div>
+  ${draft ? `<button class="btn danger" id="canc">Cancel transfer</button><button class="btn primary" id="disp">Confirm dispatch</button>` : ''}${moving ? `<button class="btn" id="closeT">Confirm partial receipt</button>` : ''}</div>${t.close_note ? `<div class="alert warn" style="margin:12px 0 0">Closed by ${esc(t.closed_by || '-')}: ${esc(t.close_note)}</div>` : ''}
+  ${t.reason === 'repair' ? `<div class="kv2" style="margin-bottom:0"><div><small>Kind of repair</small><b>${esc(REPAIR_LABEL[t.repair_type] || 'Not recorded')}</b></div><div><small>Karigar / vendor</small><b>${esc(t.repair_vendor || '-')}</b></div><div><small>Expected back</small><b>${esc(t.repair_expected_date || '-')}</b></div><div><small>Estimated cost</small><b>${t.repair_estimated_cost != null ? '₹ ' + Number(t.repair_estimated_cost).toLocaleString('en-IN') : '-'}</b></div></div>${t.repair_details ? `<p style="margin:10px 0 0"><b>What needs fixing:</b> ${esc(t.repair_details)}</p>` : ''}` : ''}${t.notes ? `<p class="mut" style="margin:8px 0 0">Notes: ${esc(t.notes)}</p>` : ''}</div>
   ${draft || moving ? `<div class="card pad" style="margin-top:16px">${sc.html}${moving ? `<div class="row" style="margin-top:10px;align-items:center"><label class="row" style="gap:6px;align-items:center;flex:none"><input type="checkbox" id="dmg"> Next scan is <b>damaged</b></label><input id="dmgNote" placeholder="What is damaged? (needed when damaged is ticked)" style="flex:1"></div><p class="hint" style="margin-top:8px">${recd} of ${r.items.length} received · ${esc(REASON_HINT[t.reason || 'stock_move'])} Damaged pieces arrive as repair.</p>` : ''}</div>` : ''}
-  <div class="card" style="margin-top:16px"><div class="card-h"><h2>Pieces (${r.items.length})</h2></div><div class="tw"><table><thead><tr><th>Jewel code</th><th>Style no</th><th>Variant SKU</th><th class="num">Gross wt</th><th class="num">Diamond</th><th>Status</th><th>Scanned out</th><th>Scanned in</th><th></th></tr></thead><tbody>
-  ${r.items.map(i => `<tr><td class="mono"><b>${esc(i.jewelcode)}</b>${i.title ? `<div class="mut sm">${esc(i.title)}</div>` : ''}</td><td class="mono"><b>${esc(i.style_no || '-')}</b></td><td class="mono sm">${esc(i.variant_sku || '-')}</td><td class="num">${i.gross_wt_grams ?? '-'}</td><td class="num">${i.diamond_wt_carats ?? '-'}</td><td>${badge(i.status)}${i.condition === 'damaged' ? ` ${badge('damaged')}<div class="mut sm">${esc(i.condition_note || '')}</div>` : ''}</td><td class="mut">${fdate(i.scanned_out_at)}</td><td class="mut">${fdate(i.scanned_in_at)}</td><td style="text-align:right">${draft ? `<button class="btn sm danger" data-rm="${esc(i.jewelcode)}">Remove</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5">${empty('No pieces yet', 'Scan pieces above to add them.')}</td></tr>`}</tbody></table></div></div>`)
+  <div class="card" style="margin-top:16px"><div class="card-h"><h2>Pieces (${r.items.length})</h2></div><div class="tw"><table><thead><tr><th>Jewel code</th><th>Style no</th><th>Variant SKU</th><th class="num">${t.reason === 'repair' ? 'Gross g (sent)' : 'Gross wt'}</th><th class="num">${t.reason === 'repair' ? 'Net g (sent)' : 'Net wt'}</th><th class="num">Diamond</th><th>Status</th><th>Scanned out</th><th>Scanned in</th><th></th></tr></thead><tbody>
+  ${r.items.map(i => `<tr><td class="mono"><b>${esc(i.jewelcode)}</b>${i.title ? `<div class="mut sm">${esc(i.title)}</div>` : ''}${i.item_note ? `<div class="sm" style="color:var(--bad)">Fix: ${esc(i.item_note)}</div>` : ''}</td><td class="mono"><b>${esc(i.style_no || '-')}</b></td><td class="mono sm">${esc(i.variant_sku || '-')}</td><td class="num">${i.gross_wt_out ?? i.gross_wt_grams ?? '-'}</td><td class="num">${i.net_wt_out ?? i.net_wt_grams ?? '-'}</td><td class="num">${i.diamond_wt_out ?? i.diamond_wt_carats ?? '-'}</td><td>${badge(i.status)}${i.condition === 'damaged' ? ` ${badge('damaged')}<div class="mut sm">${esc(i.condition_note || '')}</div>` : ''}</td><td class="mut">${fdate(i.scanned_out_at)}</td><td class="mut">${fdate(i.scanned_in_at)}</td><td style="text-align:right">${draft ? `<button class="btn sm danger" data-rm="${esc(i.jewelcode)}">Remove</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5">${empty('No pieces yet', 'Scan pieces above to add them.')}</td></tr>`}</tbody></table></div></div>`)
   if (draft || moving) sc.wire()
   $('#chal').onclick = () => printChallan(id)
   if (moving) $('#closeT').onclick = () => { const left = r.items.filter(i => i.status === 'in_transit').length
