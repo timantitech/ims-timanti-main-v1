@@ -298,3 +298,55 @@ test('KA-TEST testing mode: stock counts and returns at live locations are refus
     assert.equal(P('STRAY-1').status, 'available')
   } finally { config.testOnly = false }
 })
+
+// Pieces made by "Receive stock" are saved as <jewel code>-001, -002 ...: scanning the plain code must find them
+test('transfer scan: a plain jewel code picks the next available received unit (021799 -> 021799-001)', async () => {
+  fake.tables.inventory_pieces.push(piece({ jewelcode: '021799-001', location_id: 'MH-HQ', variant_sku: 'RG00021|Y|18|VVS', design_code: 'RG00021' }),
+    piece({ jewelcode: '021799-002', location_id: 'MH-HQ', variant_sku: 'RG00021|Y|18|VVS', design_code: 'RG00021' }),
+    piece({ jewelcode: '021799-003', location_id: 'MH-HQ', status: 'sold' }))
+  const t = (await call('POST', '/api/ims/transfers', { from_location: 'MH-HQ', to_location: 'KA-HSR' })).body.transfer
+  const a = await call('POST', `/api/ims/transfers/${t.id}/items`, { jewelcode: '021799' })
+  assert.equal(a.status, 201, JSON.stringify(a.body)); assert.equal(a.body.piece.jewelcode, '021799-001')
+  const b = await call('POST', `/api/ims/transfers/${t.id}/items`, { jewelcode: '021799' })
+  assert.equal(b.body.piece.jewelcode, '021799-002')
+  const c = await call('POST', `/api/ims/transfers/${t.id}/items`, { jewelcode: '021799' })
+  assert.equal(c.status, 409); assert.match(c.body.error, /none is available at MH-HQ/)
+  assert.equal(a.body.items.find(i => i.jewelcode === '021799-001').style_no, 'RG00021')
+  const scan = await call('GET', '/api/ims/scan/021799')
+  assert.equal(scan.status, 409); assert.match(scan.body.error, /Scan the full code/)
+  const miss = await call('POST', `/api/ims/transfers/${t.id}/items`, { jewelcode: 'ZZ99999' })
+  assert.equal(miss.status, 404); assert.match(miss.body.error, /not found/)
+  // receiving at the destination with the plain code picks the unit on this transfer
+  assert.equal((await call('POST', `/api/ims/transfers/${t.id}/dispatch`)).status, 200)
+  const r1 = await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: '021799' })
+  assert.equal(r1.status, 200, JSON.stringify(r1.body)); assert.equal(r1.body.piece.jewelcode, '021799-001')
+  const r2 = await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: '021799' })
+  assert.equal(r2.body.piece.jewelcode, '021799-002')
+})
+
+test('repair transfer: choose pieces when creating, repair details, weights sent, repair job on arrival', async () => {
+  fake.tables.inventory_pieces.push(piece({ jewelcode: 'RPT-1', location_id: 'MH-HQ', design_code: 'RG00021', gross_wt_grams: 4.2, net_wt_grams: 3.9 }),
+    piece({ jewelcode: 'RPT-2', location_id: 'MH-HQ', design_code: 'ER00006' }), piece({ jewelcode: 'RPT-3', location_id: 'MH-HQ', status: 'sold' }))
+  const base = { from_location: 'MH-HQ', to_location: 'KA-HSR', reason: 'repair' }
+  assert.equal((await call('POST', '/api/ims/transfers', base)).status, 400)                      // kind of repair is required
+  assert.equal((await call('POST', '/api/ims/transfers', { ...base, repair_type: 'other' })).status, 400)   // "other" needs a description
+  const r = await call('POST', '/api/ims/transfers', { ...base, repair_type: 'resize', repair_details: 'resize 13 to 15', repair_vendor: 'Karigar A',
+    repair_expected_date: '2026-12-30', repair_estimated_cost: 800,
+    pieces: [{ jewelcode: 'RPT-1', net_wt_out: 3.88, note: 'check prongs' }, 'RPT-2', 'RPT-3'] })
+  assert.equal(r.status, 201, JSON.stringify(r.body))
+  assert.deepEqual(r.body.added, ['RPT-1', 'RPT-2']); assert.equal(r.body.errors.length, 1); assert.equal(r.body.errors[0].jewelcode, 'RPT-3')
+  const it1 = r.body.items.find(i => i.jewelcode === 'RPT-1')
+  assert.equal(it1.net_wt_out, 3.88); assert.equal(it1.gross_wt_out, 4.2); assert.equal(it1.item_note, 'check prongs'); assert.equal(it1.style_no, 'RG00021')
+  assert.equal(r.body.transfer.repair_type, 'resize'); assert.equal(r.body.transfer.repair_vendor, 'Karigar A')
+  const ch = (await call('GET', `/api/ims/transfers/${r.body.transfer.id}/challan`)).body.challan
+  assert.equal(ch.rows.find(x => x.jewelcode === 'RPT-1').net_wt_out, 3.88)
+  assert.equal((await call('POST', `/api/ims/transfers/${r.body.transfer.id}/dispatch`)).status, 200)
+  const rec = await call('POST', `/api/ims/transfers/${r.body.transfer.id}/receive`, { jewelcode: 'RPT-1' })
+  assert.equal(rec.status, 200, JSON.stringify(rec.body)); assert.equal(rec.body.piece.status, 'repair')
+  assert.ok(rec.body.repair, 'a repair job is opened on arrival')
+  assert.match(rec.body.repair.reason, /Resize .* resize 13 to 15 .* check prongs/)
+  assert.match(rec.body.repair.condition_in, /3.88 g net/); assert.equal(rec.body.repair.vendor, 'Karigar A')
+  // a plain stock move creates no repair job
+  const sm = await call('POST', '/api/ims/transfers', { from_location: 'MH-HQ', to_location: 'KA-HSR', pieces: ['STRAY-1'] })
+  assert.equal(sm.status, 201); assert.deepEqual(sm.body.added, ['STRAY-1'])
+})
