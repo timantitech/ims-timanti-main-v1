@@ -28,7 +28,7 @@ Then open `.github/workflows/deploy.yml` -> trash icon -> Commit.
 
 ## B. Prepare Supabase (your live database, about 5 min)
 1. Optional but recommended: Supabase -> **Database -> Backups** and check a recent backup exists.
-2. **SQL Editor** -> run `db/migrations/001_ims_phase1.sql`, then `002` to `007` in order (safe to run twice). `007_ims_phase4.sql` adds returns, exchanges, repairs, buy plans, stock counts and challans.
+2. **SQL Editor** -> run `db/migrations/001_ims_phase1.sql`, then `002` to `008` in order (safe to run twice). `007_ims_phase4.sql` adds returns, exchanges, repairs, buy plans, stock counts and challans; `008` adds repair details on transfers.
    These files only **add** new tables and columns. They do not change or delete existing data, with one deliberate
    exception: `004` makes sure KA-TEST and KA-TEST-2 are **not** "fulfils online" in your `locations` table, so the live app
    can never give a test piece to a real customer order. `004` also creates the second test location **KA-TEST-2**.
