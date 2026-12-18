@@ -41,7 +41,22 @@ router.get('/', asyncHandler(async (req, res) => {
   if (req.query.status) q = q.eq('status', req.query.status)
   const { data, error } = await q
   if (error) throw new Error(error.message)
-  res.json({ success: true, transfers: data })
+  // add each transfer's pieces: how many, and their style numbers, so the list shows what is in it
+  const ids = data.map(t => t.id), its = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data: rows } = await db.from('inventory_transfer_items').select('transfer_id, jewelcode').in('transfer_id', ids.slice(i, i + 100))
+    its.push(...(rows || []))
+  }
+  const codes = [...new Set(its.map(i => i.jewelcode))], by = new Map()
+  for (let i = 0; i < codes.length; i += 200) {
+    const { data: ps } = await db.from('inventory_pieces').select('jewelcode, design_code, variant_sku').in('jewelcode', codes.slice(i, i + 200))
+    for (const p of ps || []) by.set(p.jewelcode, p)
+  }
+  const transfers = data.map(t => {
+    const mine = its.filter(i => i.transfer_id === t.id)
+    return { ...t, piece_count: mine.length, style_nos: [...new Set(mine.map(i => styleNo(by.get(i.jewelcode))).filter(Boolean))], jewelcodes: mine.map(i => i.jewelcode) }
+  })
+  res.json({ success: true, transfers })
 }))
 
 router.get('/:id', asyncHandler(async (req, res) => {
