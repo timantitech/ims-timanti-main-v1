@@ -83,6 +83,9 @@ router.get('/diagnostics', auth('admin'), asyncHandler(async (req, res) => {
     let colErr = null
     try { const { error } = await db.from('inventory_transfers').select('challan_no, close_note').limit(1); colErr = error && error.message } catch (e) { colErr = e.message }
     if (colErr) bad.push(`inventory_transfers challan columns: ${colErr}`)
+    let e8 = null
+    try { const { error } = await db.from('inventory_transfers').select('repair_type, repair_vendor').limit(1); e8 = error && error.message } catch (e) { e8 = e.message }
+    add('Database', 'Repair details on transfers (008)', !e8, e8 || 'repair columns present', 'Run db/migrations/008_transfer_repair_details.sql')
     add('Database', 'Phase 4 tables: returns, exchanges, repairs, buy plans, stock counts, challans (007)', !bad.length, bad.length ? bad.join(' · ') : `${p4.length} tables + challan columns present`, 'Run db/migrations/007_ims_phase4.sql')
   }
   if (config.testOnly) {
