@@ -149,6 +149,8 @@ test('challan: generated on dispatch with totals; damaged piece arrives as repai
   assert.ok(ch.rows.every(x => x.style_no), 'every challan line shows the style number')
   const det = await call('GET', `/api/ims/transfers/${t.id}`)
   assert.ok(det.body.items.every(i => i.style_no && i.variant_sku), 'transfer items carry style number and SKU')
+  const list = (await call('GET', '/api/ims/transfers')).body.transfers.find(x => x.id === t.id)
+  assert.equal(list.piece_count, 3); assert.ok(list.style_nos.length >= 1, 'the transfer list shows style numbers')
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-A' })).status, 200)
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-B', condition: 'damaged' })).status, 400)
   assert.equal((await call('POST', `/api/ims/transfers/${t.id}/receive`, { jewelcode: 'TR-B', condition: 'damaged', condition_note: 'bent shank' })).status, 200)
