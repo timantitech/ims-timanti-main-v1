@@ -1,12 +1,26 @@
-app = "sias-api-auracarat"
-primary_region = "bom"
+# Timanti IMS on Fly.io (KA-TEST testing mode)
+#
+# WARNING: never put "sias-api-auracarat" here. That is the older app, which the docs say handles
+# real orders. Deploying this project to it would replace it.
+#
+# Passwords and keys do NOT go in this file. Use `fly secrets set`.
+
+app = "timanti-ims"            # must be unique on Fly.io; change it if the name is taken
+primary_region = "bom"         # Mumbai
 
 [build]
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  IMS_TEST_ONLY = "true"       # only KA-TEST / KA-TEST-2 can be changed
+  SYNC_LOCATIONS = "KA-TEST"
+  SHOPIFY_API_VERSION = "2025-10"
 
 [http_service]
   internal_port = 3000
   force_https = true
-  auto_stop_machines = false
+  auto_stop_machines = "off"   # background jobs need the server to stay on
   auto_start_machines = true
   min_machines_running = 1
 
@@ -15,7 +29,14 @@ primary_region = "bom"
     hard_limit = 100
     soft_limit = 80
 
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
+
 [[vm]]
-  memory = "256mb"
+  memory = "512mb"
   cpu_kind = "shared"
   cpus = 1
